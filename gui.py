@@ -6,7 +6,7 @@ import os
 import logging
 import chess
 
-from engine import Engine  # engine must expose class Engine with think(board, opening_book=None)
+from engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,7 @@ UNICODE = {
 }
 
 OPENINGS_FILE = os.path.join(os.path.dirname(__file__), 'openings.json')
+
 
 def load_openings():
     try:
@@ -29,25 +30,50 @@ def load_openings():
 class ChessGUI:
     def __init__(self, root, engine: Engine = None, opening_book=None):
         self.root = root
-        self.root.title("Chess Bot — Final")
+        self.root.title("Chess Bot – Stockfish")
         self.square_size = 64
         self.margin = 8
         self.canvas_size = self.square_size * 8 + 2 * self.margin
 
-        # Canvas
-        self.canvas = tk.Canvas(root, width=self.canvas_size, height=self.canvas_size)
-        self.canvas.pack(side='left', padx=6, pady=6)
+        # Eval bar settings
+        self.eval_bar_width = 30
+        self.show_eval_bar = True
+
+        # Main container
+        container = tk.Frame(root)
+        container.pack()
+
+        # Left side: Eval bar + Canvas
+        left_frame = tk.Frame(container)
+        left_frame.pack(side='left', padx=6, pady=6)
+
+        # Eval bar canvas
+        self.eval_canvas = tk.Canvas(left_frame, width=self.eval_bar_width, height=self.canvas_size, bg='#e0e0e0')
+        self.eval_canvas.pack(side='left')
+
+        # Chess board canvas
+        self.canvas = tk.Canvas(left_frame, width=self.canvas_size, height=self.canvas_size)
+        self.canvas.pack(side='left', padx=(4, 0))
 
         # Control panel
-        panel = tk.Frame(root)
+        panel = tk.Frame(container)
         panel.pack(side='right', fill='y', padx=6, pady=6)
+
         self.btn_new = tk.Button(panel, text="New Game", command=self.new_game)
         self.btn_new.pack(fill='x', pady=6)
+
         self.btn_undo = tk.Button(panel, text="Undo", command=self.undo)
         self.btn_undo.pack(fill='x', pady=6)
+
         self.engine_on = True
-        self.btn_engine = tk.Button(panel, text=f"Engine: {'ON' if self.engine_on else 'OFF'}", command=self.toggle_engine)
+        self.btn_engine = tk.Button(panel, text=f"Engine: {'ON' if self.engine_on else 'OFF'}",
+                                    command=self.toggle_engine)
         self.btn_engine.pack(fill='x', pady=6)
+
+        # Eval bar toggle
+        self.btn_eval = tk.Button(panel, text=f"Eval Bar: {'ON' if self.show_eval_bar else 'OFF'}",
+                                  command=self.toggle_eval_bar)
+        self.btn_eval.pack(fill='x', pady=6)
 
         # Color selection
         self.color_frame = tk.Frame(panel)
@@ -57,17 +83,21 @@ class ChessGUI:
         self.btn_white.pack(side="left", padx=2)
         self.btn_black = tk.Button(self.color_frame, text="Black", command=lambda: self.set_color(False))
         self.btn_black.pack(side="left", padx=2)
-        self.color_selected = False  # Track if color chosen / game started
+        self.color_selected = False
 
-        # status label
+        # Status label
         self.status = tk.Label(panel, text="Ready")
         self.status.pack(pady=8)
 
+        # Eval score label
+        self.eval_label = tk.Label(panel, text="Eval: 0.0", font=("Arial", 10))
+        self.eval_label.pack(pady=4)
+
         # Game state
         self.board = chess.Board()
-        self.engine = engine or Engine(max_time=2.0, max_depth=4)
+        self.engine = engine
         self.opening_book = opening_book or load_openings()
-        self.side_human_white = True  # default, overridden by color selection
+        self.side_human_white = True
 
         # UI state
         self.selected_square = None
@@ -75,24 +105,90 @@ class ChessGUI:
         self.last_move = None
         self.busy = False
         self.engine_thread = None
+        self.current_eval = {'score': 0, 'mate': None}
 
         # Bind
         self.canvas.bind("<Button-1>", self.on_click)
 
         # Initial draw
         self.draw_board()
+        self.update_eval_bar()
 
-    # ----------------------
-    # Board coordinate helpers
-    # ----------------------
+    def toggle_eval_bar(self):
+        """Toggle evaluation bar visibility"""
+        self.show_eval_bar = not self.show_eval_bar
+        self.btn_eval.config(text=f"Eval Bar: {'ON' if self.show_eval_bar else 'OFF'}")
+        if self.show_eval_bar:
+            self.eval_canvas.pack(side='left')
+            self.update_eval_bar()
+        else:
+            self.eval_canvas.pack_forget()
+
+    def update_eval_bar(self):
+        """Update the evaluation bar display"""
+        if not self.show_eval_bar:
+            return
+
+        self.eval_canvas.delete("all")
+
+        # Get evaluation
+        if self.engine:
+            try:
+                self.current_eval = self.engine.get_evaluation(self.board)
+            except:
+                self.current_eval = {'score': 0, 'mate': None}
+
+        # Calculate bar position
+        if self.current_eval['mate'] is not None:
+            # Mate situation
+            mate_in = self.current_eval['mate']
+            if mate_in > 0:
+                white_ratio = 1.0  # White is winning
+                eval_text = f"M{mate_in}"
+            else:
+                white_ratio = 0.0  # Black is winning
+                eval_text = f"M{abs(mate_in)}"
+        else:
+            # Regular evaluation (centipawns)
+            score = self.current_eval['score'] if self.current_eval['score'] is not None else 0
+            eval_text = f"{score / 100:.1f}"
+
+            # Clamp score for display (-1000 to +1000 centipawns)
+            clamped_score = max(-1000, min(1000, score))
+            # Convert to ratio (0 = black winning, 1 = white winning)
+            white_ratio = (clamped_score + 1000) / 2000
+
+        # Draw bar (white at bottom if human is white, else white at top)
+        bar_height = self.canvas_size
+        if self.side_human_white:
+            white_height = int(bar_height * white_ratio)
+            black_height = bar_height - white_height
+            # Black at top
+            self.eval_canvas.create_rectangle(0, 0, self.eval_bar_width, black_height, fill='#333333', outline='')
+            # White at bottom
+            self.eval_canvas.create_rectangle(0, black_height, self.eval_bar_width, bar_height, fill='#ffffff',
+                                              outline='')
+        else:
+            # Player is Black, so Black's bar is at the bottom
+            black_ratio = 1 - white_ratio
+            black_height = int(bar_height * black_ratio)
+            white_height = bar_height - black_height
+
+            # White bar at the top
+            self.eval_canvas.create_rectangle(0, 0, self.eval_bar_width, white_height, fill='#ffffff', outline='')
+            # Black bar at the bottom
+            self.eval_canvas.create_rectangle(0, white_height, self.eval_bar_width, bar_height, fill='#333333',
+                                              outline='')
+
+        # Update eval label
+        self.eval_label.config(text=f"Eval: {eval_text}")
+
     def square_to_canvas_rect(self, sq):
         file = chess.square_file(sq)
         rank = chess.square_rank(sq)
-        # Flip board if human plays black
         if not self.side_human_white:
             file = 7 - file
             rank = 7 - rank
-        # Convert rank/file to canvas coords
         x0 = self.margin + file * self.square_size
         y0 = self.margin + (7 - rank) * self.square_size
         x1 = x0 + self.square_size
@@ -109,15 +205,11 @@ class ChessGUI:
             return chess.square(c, 7 - r)
         return None
 
-    # ----------------------
-    # Drawing
-    # ----------------------
     def draw_board(self):
         self.canvas.delete("all")
         light = "#EEEED2"
         dark = "#769656"
 
-        # base squares
         for r in range(8):
             for f in range(8):
                 x0 = self.margin + f * self.square_size
@@ -127,18 +219,15 @@ class ChessGUI:
                 color = light if (f + r) % 2 == 0 else dark
                 self.canvas.create_rectangle(x0, y0, x1, y1, fill=color, width=0)
 
-        # last move highlight
         if self.last_move:
             for sq in (self.last_move.from_square, self.last_move.to_square):
                 x0, y0, x1, y1 = self.square_to_canvas_rect(sq)
                 self.canvas.create_rectangle(x0, y0, x1, y1, fill="#f6f58a", outline="")
 
-        # selected square highlight
         if self.selected_square is not None:
             sx0, sy0, sx1, sy1 = self.square_to_canvas_rect(self.selected_square)
             self.canvas.create_rectangle(sx0, sy0, sx1, sy1, outline="#FFD700", width=3)
 
-        # legal move dots
         if not self.board.is_game_over():
             for m in self.legal_moves_cache:
                 tx0, ty0, tx1, ty1 = self.square_to_canvas_rect(m.to_square)
@@ -148,7 +237,6 @@ class ChessGUI:
                 self.canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
                                         fill="#FFD700", outline="")
 
-        # pieces
         for sq in chess.SQUARES:
             piece = self.board.piece_at(sq)
             if piece:
@@ -158,14 +246,10 @@ class ChessGUI:
                 glyph = UNICODE.get(piece.symbol(), piece.symbol())
                 self.canvas.create_text(cx, cy, text=glyph, font=("Arial", 32))
 
-        # status text
         turn = "White" if self.board.turn == chess.WHITE else "Black"
         self.status.config(text=f"{turn} to move")
         self.btn_engine.config(text=f"Engine: {'ON' if self.engine_on else 'OFF'}")
 
-    # ----------------------
-    # Color selection
-    # ----------------------
     def set_color(self, human_white: bool):
         if self.color_selected:
             return
@@ -173,13 +257,11 @@ class ChessGUI:
         self.color_selected = True
         self.btn_white.config(state="disabled")
         self.btn_black.config(state="disabled")
-        # If human picked Black, engine plays first
+        self.draw_board()
+        self.update_eval_bar()
         if not human_white:
             self.maybe_engine_move()
 
-    # ----------------------
-    # Input handling
-    # ----------------------
     def on_click(self, event):
         if self.busy or self.board.is_game_over():
             return
@@ -197,7 +279,6 @@ class ChessGUI:
                 self.draw_board()
             return
 
-        # see if move is legal
         chosen_move = None
         for m in self.legal_moves_cache:
             if m.to_square == sq:
@@ -205,26 +286,22 @@ class ChessGUI:
                 break
 
         if chosen_move is None:
-            # reselect a different piece
             if piece and ((piece.color == chess.WHITE and self.board.turn == chess.WHITE) or
                           (piece.color == chess.BLACK and self.board.turn == chess.BLACK)):
                 self.selected_square = sq
                 self.legal_moves_cache = [m for m in self.board.legal_moves if m.from_square == sq]
                 self.draw_board()
                 return
-            # else cancel selection
             self.selected_square = None
             self.legal_moves_cache = []
             self.draw_board()
             return
 
-        # promotion handling
         if (self.board.piece_at(chosen_move.from_square).piece_type == chess.PAWN
                 and chess.square_rank(chosen_move.to_square) in (0, 7)):
             promo = self.ask_promotion()
             chosen_move = chess.Move(chosen_move.from_square, chosen_move.to_square, promotion=promo)
 
-        # push move
         self.push_move(chosen_move)
         self.selected_square = None
         self.legal_moves_cache = []
@@ -243,9 +320,6 @@ class ChessGUI:
             logger.exception("Promotion dialog error")
         return chess.QUEEN
 
-    # ----------------------
-    # Move & engine
-    # ----------------------
     def push_move(self, mv: chess.Move):
         try:
             self.board.push(mv)
@@ -254,22 +328,20 @@ class ChessGUI:
             return
 
         self.last_move = mv
-        # disable color selection on first move
         if not self.color_selected:
             self.color_selected = True
             self.btn_white.config(state="disabled")
             self.btn_black.config(state="disabled")
 
-        # clear selections
         self.selected_square = None
         self.legal_moves_cache = []
 
         self.draw_board()
+        self.update_eval_bar()
 
         if self.check_game_over():
             return
 
-        # engine move
         if self.engine_on:
             engine_to_move = (self.board.turn != (chess.WHITE if self.side_human_white else chess.BLACK))
             if engine_to_move:
@@ -279,7 +351,6 @@ class ChessGUI:
         if self.busy or not self.engine_on or self.board.is_game_over():
             return
 
-        # opening book
         if len(self.board.move_stack) < 12:
             book_mv = self.engine.get_opening_move(self.board, self.opening_book)
             if book_mv:
@@ -297,6 +368,7 @@ class ChessGUI:
             except Exception as e:
                 logger.exception("Engine error: %s", e)
                 mv = None
+
             def apply():
                 try:
                     if mv and mv in self.board.legal_moves:
@@ -307,14 +379,12 @@ class ChessGUI:
                             self.push_move(moves[0])
                 finally:
                     self.busy = False
+
             self.root.after(10, apply)
 
         self.engine_thread = threading.Thread(target=worker, daemon=True)
         self.engine_thread.start()
 
-    # ----------------------
-    # Undo / New / Toggle
-    # ----------------------
     def new_game(self):
         if not messagebox.askyesno("New game", "Start a new game?"):
             return
@@ -326,18 +396,22 @@ class ChessGUI:
         self.color_selected = False
         self.btn_white.config(state="normal")
         self.btn_black.config(state="normal")
+        self.current_eval = {'score': 0, 'mate': None}
         self.draw_board()
+        self.update_eval_bar()
 
     def undo(self):
         try:
             if len(self.board.move_stack) >= 1:
                 self.board.pop()
-            if self.engine_on and len(self.board.move_stack) >= 1 and (self.board.turn != (chess.WHITE if self.side_human_white else chess.BLACK)):
+            if self.engine_on and len(self.board.move_stack) >= 1 and (
+                    self.board.turn != (chess.WHITE if self.side_human_white else chess.BLACK)):
                 self.board.pop()
         except Exception as e:
             logger.exception("Undo error: %s", e)
         self.last_move = self.board.move_stack[-1] if len(self.board.move_stack) >= 1 else None
         self.draw_board()
+        self.update_eval_bar()
 
     def toggle_engine(self):
         self.engine_on = not self.engine_on
@@ -345,9 +419,6 @@ class ChessGUI:
         if self.engine_on and (self.board.turn != (chess.WHITE if self.side_human_white else chess.BLACK)):
             self.maybe_engine_move()
 
-    # ----------------------
-    # Game over
-    # ----------------------
     def check_game_over(self):
         if not self.board.is_game_over():
             return False
@@ -357,11 +428,10 @@ class ChessGUI:
             winner_is_white = not self.board.turn
             human_is_white = self.side_human_white
             if winner_is_white == human_is_white:
-                messagebox.showinfo("Game Over", "Checkmate — You won!")
+                messagebox.showinfo("Game Over", "Checkmate – You won!")
             else:
-                messagebox.showinfo("Game Over", "Checkmate — You lost!")
+                messagebox.showinfo("Game Over", "Checkmate – You lost!")
         else:
-            # Draw reasons
             if self.board.is_stalemate():
                 result_msg += "Draw by stalemate!"
             elif self.board.is_insufficient_material():

@@ -1,28 +1,19 @@
-from dataclasses import dataclass
-from typing import Optional
-import chess
-
-PIECE_VALUES = {
-    chess.PAWN: 100,
-    chess.KNIGHT: 320,
-    chess.BISHOP: 330,
-    chess.ROOK: 500,
-    chess.QUEEN: 900,
-    chess.KING: 20000,
-}
-
-@dataclass
-class TTEntry:
-    depth: int
-    score: int
-    flag: str
-    move: Optional[chess.Move]
-
-def mvv_lva(move: chess.Move, board: chess.Board) -> int:
-    """Most Valuable Victim - Least Valuable Attacker heuristic for ordering captures."""
-    if board.is_capture(move):
-        victim = board.piece_type_at(move.to_square)
-        attacker = board.piece_type_at(move.from_square)
-        if victim and attacker:
-            return PIECE_VALUES.get(victim, 0) - PIECE_VALUES.get(attacker, 0)
-    return 0
+def format_eval(eval_dict):
+    """Format evaluation dictionary into readable string"""
+    if eval_dict.get('mate') is not None:
+        mate_in = eval_dict['mate']
+        if mate_in > 0:
+            return f"White mates in {mate_in}"
+        else:
+            return f"Black mates in {abs(mate_in)}"
+    else:
+        score = eval_dict.get('score', 0)
+        if score is None:
+            score = 0
+        pawns = score / 100
+        if pawns > 0:
+            return f"White +{pawns:.1f}"
+        elif pawns < 0:
+            return f"Black +{abs(pawns):.1f}"
+        else:
+            return "Equal"
